@@ -257,14 +257,42 @@ func clusterNICArgs(m *unstructured.Unstructured, cn *clusterNetwork) []string {
 // stops claiming anything the moment its directory is swept.
 const machineRecordName = "machine.yaml"
 
-// writeMachineRecord stores the machine's object in its state directory.
+// writeMachineRecord stores the machine's object in its state directory atomically
+// so concurrent up runs on the same site never read a half-written file.
 func writeMachineRecord(dir string, m *unstructured.Unstructured) error {
 	b, err := yaml.Marshal(m.Object)
 	if err != nil {
 		return fmt.Errorf("encoding the machine record: %w", err)
 	}
 
-	return os.WriteFile(filepath.Join(dir, machineRecordName), b, 0o644)
+	tmp, err := os.CreateTemp(dir, "."+machineRecordName+".*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, filepath.Join(dir, machineRecordName)); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // siteMachine is a recorded machine and the state directory it lives in.
@@ -336,30 +364,40 @@ func (h *hvf) checkSite(m *unstructured.Unstructured) error {
 			continue
 		}
 
-		if err := checkForwardCollisions(m, o.Unstructured); err != nil {
+		if err := checkMachinePair(m, cn, o.Unstructured, site); err != nil {
 			return err
 		}
+	}
 
-		if cn == nil {
-			continue
-		}
+	return nil
+}
 
-		ocn, err := specClusterNetwork(o.Unstructured)
-		if err != nil || ocn == nil || ocn.Name != cn.Name {
-			continue
-		}
+// checkMachinePair refuses any port-forward or cluster-network collision
+// between two distinct machines of the same site.
+func checkMachinePair(m *unstructured.Unstructured, cn *clusterNetwork, o *unstructured.Unstructured, site string) error {
+	if err := checkForwardCollisions(m, o); err != nil {
+		return err
+	}
 
-		if ocn.CIDR != cn.CIDR {
-			return fmt.Errorf("cluster network %q of site %s: %s declares %s, but %s declares %s\n\n"+
-				"  every machine on one network declares the same CIDR", cn.Name, site,
-				m.GetName(), cn.CIDR, o.GetName(), ocn.CIDR)
-		}
+	if cn == nil {
+		return nil
+	}
 
-		if ocn.Address == cn.Address {
-			return fmt.Errorf("cluster network %q of site %s: %s and %s both declare %s\n\n"+
-				"  each machine needs its own address on the segment", cn.Name, site,
-				o.GetName(), m.GetName(), cn.Address)
-		}
+	ocn, err := specClusterNetwork(o)
+	if err != nil || ocn == nil || ocn.Name != cn.Name {
+		return nil
+	}
+
+	if ocn.CIDR != cn.CIDR {
+		return fmt.Errorf("cluster network %q of site %s: %s declares %s, but %s declares %s\n\n"+
+			"  every machine on one network declares the same CIDR", cn.Name, site,
+			m.GetName(), cn.CIDR, o.GetName(), ocn.CIDR)
+	}
+
+	if ocn.Address == cn.Address {
+		return fmt.Errorf("cluster network %q of site %s: %s and %s both declare %s\n\n"+
+			"  each machine needs its own address on the segment", cn.Name, site,
+			o.GetName(), m.GetName(), cn.Address)
 	}
 
 	return nil

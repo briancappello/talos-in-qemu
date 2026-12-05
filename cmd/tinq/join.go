@@ -82,6 +82,10 @@ func errJoinsItself(field, target string) error {
 // Every refusal is decided from files before anything is created: the joiner's
 // own declaration, the owner's machine record, and the owner's artifacts.
 func vmJoinOptions(h *hvf, m *unstructured.Unstructured) (*cluster.JoinOptions, error) {
+	return vmJoinOptionsChecked(h, m, true)
+}
+
+func vmJoinOptionsChecked(h *hvf, m *unstructured.Unstructured, checkCap bool) (*cluster.JoinOptions, error) {
 	const field = "spec.joins"
 
 	target := driverkit.Str(m, "spec", "joins")
@@ -89,20 +93,9 @@ func vmJoinOptions(h *hvf, m *unstructured.Unstructured) (*cluster.JoinOptions, 
 		return nil, nil
 	}
 
-	if target == m.GetName() {
-		return nil, errJoinsItself(field, target)
-	}
-
-	cn, err := specClusterNetwork(m)
+	cn, err := validateJoinerClusterNetwork(field, m, target)
 	if err != nil {
 		return nil, err
-	}
-
-	if cn == nil {
-		return nil, fmt.Errorf("%s names %q, but %s declares no spec.clusterNetwork\n\n"+
-			"  a joining VM reaches its owner over the site's cluster network. Without one it\n"+
-			"  sits behind its own NAT and the join ends in an etcd timeout",
-			field, target, m.GetName())
 	}
 
 	owner, err := findOwner(h, m, target)
@@ -110,24 +103,9 @@ func vmJoinOptions(h *hvf, m *unstructured.Unstructured) (*cluster.JoinOptions, 
 		return nil, err
 	}
 
-	ocn, err := specClusterNetwork(owner.Unstructured)
+	ocn, err := validateJoinPair(field, target, m.GetName(), cn, owner.Unstructured)
 	if err != nil {
-		return nil, fmt.Errorf("%s names %q, whose recorded spec.clusterNetwork is invalid: %w",
-			field, target, err)
-	}
-
-	switch {
-	case ocn == nil:
-		return nil, fmt.Errorf("%s names %q, which has no cluster network\n\n"+
-			"  its API is reachable only through its host forward, which no other VM can use.\n"+
-			"  give %s a spec.clusterNetwork and bring it up again", field, target, target)
-	case ocn.Name != cn.Name:
-		return nil, fmt.Errorf("%s names %q, which is on cluster network %q, but %s is on %q\n\n"+
-			"  they are different segments, so the two nodes cannot reach each other",
-			field, target, ocn.Name, m.GetName(), cn.Name)
-	case ocn.CIDR != cn.CIDR:
-		return nil, fmt.Errorf("%s names %q, whose cluster network %q is %s, but %s declares %s",
-			field, target, ocn.Name, ocn.CIDR, m.GetName(), cn.CIDR)
+		return nil, err
 	}
 
 	join, err := joinArtifacts(field, target, owner.Dir, true)
@@ -176,11 +154,57 @@ func vmJoinOptions(h *hvf, m *unstructured.Unstructured) (*cluster.JoinOptions, 
 
 	// Last, because it is the one refusal an operator answers by changing
 	// THIS machine's file rather than by starting another.
-	if err := h.checkCapacity(m); err != nil {
-		return nil, err
+	if checkCap {
+		if err := h.checkCapacity(m); err != nil {
+			return nil, err
+		}
 	}
 
 	return join, nil
+}
+
+func validateJoinerClusterNetwork(field string, m *unstructured.Unstructured, target string) (*clusterNetwork, error) {
+	if target == m.GetName() {
+		return nil, errJoinsItself(field, target)
+	}
+
+	cn, err := specClusterNetwork(m)
+	if err != nil {
+		return nil, err
+	}
+
+	if cn == nil {
+		return nil, fmt.Errorf("%s names %q, but %s declares no spec.clusterNetwork\n\n"+
+			"  a joining VM reaches its owner over the site's cluster network. Without one it\n"+
+			"  sits behind its own NAT and the join ends in an etcd timeout",
+			field, target, m.GetName())
+	}
+
+	return cn, nil
+}
+
+func validateJoinPair(field, target, joinerName string, cn *clusterNetwork, owner *unstructured.Unstructured) (*clusterNetwork, error) {
+	ocn, err := specClusterNetwork(owner)
+	if err != nil {
+		return nil, fmt.Errorf("%s names %q, whose recorded spec.clusterNetwork is invalid: %w",
+			field, target, err)
+	}
+
+	switch {
+	case ocn == nil:
+		return nil, fmt.Errorf("%s names %q, which has no cluster network\n\n"+
+			"  its API is reachable only through its host forward, which no other VM can use.\n"+
+			"  give %s a spec.clusterNetwork and bring it up again", field, target, target)
+	case ocn.Name != cn.Name:
+		return nil, fmt.Errorf("%s names %q, which is on cluster network %q, but %s is on %q\n\n"+
+			"  they are different segments, so the two nodes cannot reach each other",
+			field, target, ocn.Name, joinerName, cn.Name)
+	case ocn.CIDR != cn.CIDR:
+		return nil, fmt.Errorf("%s names %q, whose cluster network %q is %s, but %s declares %s",
+			field, target, ocn.Name, ocn.CIDR, joinerName, cn.CIDR)
+	}
+
+	return ocn, nil
 }
 
 // ownerAPITimeout bounds the one request realOwnerUp makes. The owner is

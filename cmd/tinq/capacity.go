@@ -67,6 +67,17 @@ func hostMemTotalMB() (int, error) {
 // checkCapacity refuses m when the running VMs of its site, plus m, declare
 // more memory than the margin allows.
 func (h *hvf) checkCapacity(m *unstructured.Unstructured) error {
+	return h.checkBatchCapacity([]*unstructured.Unstructured{m})
+}
+
+// checkBatchCapacity refuses the batch when the running VMs of its site
+// (excluding machines in the batch), plus all machines in the batch, declare
+// more memory than the margin allows.
+func (h *hvf) checkBatchCapacity(batch []*unstructured.Unstructured) error {
+	if len(batch) == 0 {
+		return nil
+	}
+
 	memTotal := h.memTotal
 	if memTotal == nil {
 		memTotal = hostMemTotalMB
@@ -74,21 +85,25 @@ func (h *hvf) checkCapacity(m *unstructured.Unstructured) error {
 
 	total, err := memTotal()
 	if err != nil {
-		return fmt.Errorf("checking host memory before a joiner boots: %w", err)
+		return fmt.Errorf("checking host memory before booting: %w", err)
 	}
 
-	machines, err := siteMachines(h.stateRoot, driverkit.Str(m, "spec", "site"), h.dir(m))
+	site := driverkit.Str(batch[0], "spec", "site")
+	inBatch := make(map[string]bool, len(batch))
+	for _, m := range batch {
+		inBatch[m.GetName()] = true
+	}
+
+	machines, err := siteMachines(h.stateRoot, site, "")
 	if err != nil {
 		return err
 	}
 
-	mine := toMB(str(driverkit.Str(m, "spec", "memory"), "2Gi"))
-	sum := mine
-
+	sum := 0
 	var lines []string
 
 	for _, o := range machines {
-		if o.GetName() == m.GetName() {
+		if inBatch[o.GetName()] {
 			continue
 		}
 
@@ -101,17 +116,27 @@ func (h *hvf) checkCapacity(m *unstructured.Unstructured) error {
 		lines = append(lines, fmt.Sprintf("    %-16s %6d MiB  (running)", o.GetName(), mb))
 	}
 
+	batchNames := make([]string, 0, len(batch))
+	for _, m := range batch {
+		mb := toMB(str(driverkit.Str(m, "spec", "memory"), "2Gi"))
+		sum += mb
+		batchNames = append(batchNames, m.GetName())
+		label := "this batch"
+		if len(batch) == 1 {
+			label = "this machine"
+		}
+		lines = append(lines, fmt.Sprintf("    %-16s %6d MiB  (%s)", m.GetName(), mb, label))
+	}
+
 	limit := total * memoryMarginPercent / 100
 	if sum <= limit {
 		return nil
 	}
 
-	lines = append(lines, fmt.Sprintf("    %-16s %6d MiB  (this machine)", m.GetName(), mine))
-
 	return fmt.Errorf("%s would bring site %s to %d MiB of VM memory, over %d MiB "+
 		"(%d%% of this host's %d MiB)\n\n%s\n\n"+
 		"  a host that swaps turns etcd heartbeats into lost elections. Lower spec.memory,\n"+
 		"  or stop a VM of the site first",
-		m.GetName(), driverkit.Str(m, "spec", "site"), sum, limit, memoryMarginPercent, total,
+		strings.Join(batchNames, ", "), site, sum, limit, memoryMarginPercent, total,
 		strings.Join(lines, "\n"))
 }

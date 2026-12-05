@@ -211,6 +211,14 @@ type UpOptions struct {
 	// Out receives the transcript. nil means os.Stdout.
 	Out io.Writer
 
+	// OnConfigured runs once this machine's secrets bundle (and in-cluster
+	// endpoint, when on a ClusterNetwork) are on disk, both after fresh step 6
+	// config generation and when resuming an already-configured machine.
+	OnConfigured func(secrets []byte, endpoint string) `json:"-"`
+
+	// OnKubeconfig runs once step 9 has written kubeconfig to StateDir.
+	OnKubeconfig func(kubeconfig []byte) `json:"-"`
+
 	// hooks are the operations that need a real VM and a real cluster. nil
 	// means the real ones. It is UNEXPORTED on purpose: it is a test seam, not
 	// an API, and package main has no business substituting a bring-up.
@@ -303,6 +311,14 @@ type JoinOptions struct {
 	// credential that is valid, confusing, and pointed wherever the new node
 	// happened to render it.
 	Kubeconfig []byte
+
+	// WaitConfig resolves SecretsBundle and ClusterEndpoint lazily when a joiner
+	// boots alongside its owner before step 6 has written those artifacts.
+	WaitConfig func(ctx context.Context) (secrets []byte, endpoint string, err error) `json:"-"`
+
+	// WaitKubeconfig resolves Kubeconfig lazily when a joiner installs alongside
+	// its owner before step 9 has minted the cluster's kubeconfig.
+	WaitKubeconfig func(ctx context.Context) ([]byte, error) `json:"-"`
 }
 
 // Up turns a maintenance-mode Talos node and a state directory into a working
@@ -524,6 +540,18 @@ func Up(ctx context.Context, opts UpOptions) error {
 		p.detail("node was installed with — the new talosconfig could not authenticate to it,")
 		p.detail("and overwriting the old one would take away the only way back in")
 
+		if opts.OnConfigured != nil {
+			if secrets, sErr := os.ReadFile(filepath.Join(opts.StateDir, "secrets.yaml")); sErr == nil {
+				ep := ""
+				if opts.ClusterNetwork != nil {
+					if readEp, epErr := ReadClusterEndpoint(opts.StateDir); epErr == nil {
+						ep = readEp
+					}
+				}
+				opts.OnConfigured(secrets, ep)
+			}
+		}
+
 		// The SAME wait step 7 ends on, on purpose: what has to be true before
 		// bootstrap does not depend on how the node got there. It gets the same
 		// budget too — a restarted node has an install's worth of work to skip
@@ -637,6 +665,10 @@ func Up(ctx context.Context, opts UpOptions) error {
 		return fail(err)
 	}
 
+	if opts.OnKubeconfig != nil {
+		opts.OnKubeconfig(kubeconfig)
+	}
+
 	// The KUBERNETES API, not the Talos one: the Talos API answers long before
 	// kubelet has joined, so nothing on that side can report this.
 	if err := hooks.waitNodeReady(ctx, kubeconfig, nodeReadyTimeout); err != nil {
@@ -719,6 +751,12 @@ func configure(ctx context.Context, hooks *upHooks, opts UpOptions, p *printer, 
 	if opts.Join != nil {
 		joinEndpoint = opts.Join.ClusterEndpoint
 		secrets = opts.Join.SecretsBundle
+		if len(secrets) == 0 && opts.Join.WaitConfig != nil {
+			var err error
+			if secrets, joinEndpoint, err = opts.Join.WaitConfig(ctx); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	endpoint := controlPlaneEndpoint(opts.KubeEndpoint, opts.ClusterNetwork, joinEndpoint)
@@ -782,6 +820,14 @@ func configure(ctx context.Context, hooks *upHooks, opts UpOptions, p *printer, 
 	// that explain WHY are already on disk.
 	if err := writeArtifacts(opts.StateDir, artifacts); err != nil {
 		return nil, err
+	}
+
+	if opts.OnConfigured != nil {
+		onConfiguredEndpoint := ""
+		if opts.ClusterNetwork != nil {
+			onConfiguredEndpoint = endpoint
+		}
+		opts.OnConfigured(generated.Secrets, onConfiguredEndpoint)
 	}
 
 	p.step("config", "wrote controlplane.yaml, talosconfig, secrets.yaml")
@@ -1325,8 +1371,16 @@ func joined(ctx context.Context, hooks *upHooks, opts UpOptions, p *printer, ins
 	// that is valid, indistinguishable from the first, and rendered against
 	// whatever this node believes the endpoint to be. The cluster already has
 	// one; a join is not the moment to issue another.
+	kubeconfig := opts.Join.Kubeconfig
+	if len(kubeconfig) == 0 && opts.Join.WaitKubeconfig != nil {
+		var err error
+		if kubeconfig, err = opts.Join.WaitKubeconfig(ctx); err != nil {
+			return err
+		}
+	}
+
 	if err := writeArtifacts(opts.StateDir, map[string][]byte{
-		"kubeconfig": opts.Join.Kubeconfig,
+		"kubeconfig": kubeconfig,
 	}); err != nil {
 		return err
 	}
@@ -1343,7 +1397,7 @@ func joined(ctx context.Context, hooks *upHooks, opts UpOptions, p *printer, ins
 		nodeAddr = opts.ClusterNetwork.Address.Addr().String()
 	}
 
-	if err := hooks.waitNodeReadyAt(ctx, opts.Join.Kubeconfig, nodeAddr, nodeReadyTimeout); err != nil {
+	if err := hooks.waitNodeReadyAt(ctx, kubeconfig, nodeAddr, nodeReadyTimeout); err != nil {
 		return err
 	}
 

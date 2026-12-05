@@ -218,17 +218,29 @@ func newRootCmd() *cobra.Command {
 	}
 
 	up := &cobra.Command{
-		Use:   "up <machine.yaml>",
-		Short: "Create the VM AND bring it up to a single-node Kubernetes cluster",
+		Use:   "up <machine.yaml> [machine.yaml ...]",
+		Short: "Create one or more VMs AND bring them up to a Kubernetes cluster",
 		Long: "apply, plus the Talos side: machine config, install, bootstrap,\n" +
-			"kubeconfig, and storage — one command from a TalosMachine to a Ready\n" +
-			"node.\n\nThe VM half is byte-for-byte what `apply` builds; this adds the\n" +
+			"kubeconfig, and storage — from one or more TalosMachine files to a Ready\n" +
+			"cluster.\n\nThe VM half is byte-for-byte what `apply` builds; this adds the\n" +
 			"cluster on top.\n\nIdempotent, and safe to re-run: a machine that has\n" +
 			"already been configured skips config generation and apply-config, and a\n" +
 			"bootstrap the node refuses because etcd exists is a success. That is also\n" +
-			"how you restart a machine halted with `tinq stop`.",
-		Args: cobra.ExactArgs(1),
-		RunE: runVerb("up"),
+			"how you restart a machine halted with `tinq stop`.\n\n" +
+			"When multiple machine files are passed, all VMs boot in parallel; joining\n" +
+			"machines wait only for the owner's generated cluster secrets and endpoint\n" +
+			"(step 6) before installing in parallel, then for its kubeconfig (step 9).",
+		Args: cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := newDriver()
+			if err != nil {
+				return err
+			}
+			if len(args) == 1 {
+				return standalone(cmd.Context(), d, args[0], "up")
+			}
+			return bringUpMany(cmd.Context(), d, args, nil)
+		},
 	}
 
 	adopt := &cobra.Command{
@@ -567,6 +579,11 @@ func bringUp(ctx context.Context, d *hvf, m *unstructured.Unstructured, state dr
 // forwards and the profile resolution are all its.
 func upOptions(d *hvf, m *unstructured.Unstructured, state driverkit.State,
 	status map[string]interface{}) (cluster.UpOptions, error) {
+	return upOptionsWithJoin(d, m, state, status, true)
+}
+
+func upOptionsWithJoin(d *hvf, m *unstructured.Unstructured, state driverkit.State,
+	status map[string]interface{}, resolveJoin bool) (cluster.UpOptions, error) {
 	spec, _, _ := unstructured.NestedMap(m.Object, "spec")
 
 	image, err := d.resolveImage(spec)
@@ -621,9 +638,12 @@ func upOptions(d *hvf, m *unstructured.Unstructured, state driverkit.State,
 
 	// nil unless spec.joins names a cluster. Refused here, from files, before
 	// the boot: a join that cannot work must not cost a VM to find out.
-	join, err := vmJoinOptions(d, m)
-	if err != nil {
-		return cluster.UpOptions{}, err
+	var join *cluster.JoinOptions
+	if resolveJoin {
+		join, err = vmJoinOptions(d, m)
+		if err != nil {
+			return cluster.UpOptions{}, err
+		}
 	}
 
 	// The members that joined THIS machine and are not running. Only the
@@ -631,7 +651,7 @@ func upOptions(d *hvf, m *unstructured.Unstructured, state driverkit.State,
 	// a restarted cluster's owner comes up before its joiners. See
 	// cluster.UpOptions.StoppedMembers.
 	var stopped []string
-	if join == nil {
+	if resolveJoin && join == nil {
 		if stopped, err = d.stoppedMembers(context.Background(), m); err != nil {
 			return cluster.UpOptions{}, err
 		}
