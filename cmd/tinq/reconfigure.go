@@ -8,6 +8,7 @@ import (
 	"log"
 
 	"github.com/coglative/talos-in-qemu/cluster"
+	"github.com/coglative/talos-in-qemu/driverkit"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -101,6 +102,7 @@ func reconfigureOptions(d *hvf, m *unstructured.Unstructured) (cluster.Reconfigu
 
 	opts := cluster.ReconfigureOptions{
 		ClusterName: m.GetName(),
+		Role:        driverkit.Str(m, "spec", "role"),
 		StateDir:    d.dir(m),
 	}
 

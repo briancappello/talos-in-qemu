@@ -252,10 +252,11 @@ func withNodeIdentity(cfg config.Provider, in ConfigInput) (config.Provider, err
 		out = append(out, doc)
 	}
 
-	if in.ClusterNetwork != nil && (!sawNode || !sawFlannel) {
+	needFlannel := in.Role != RoleWorker
+	if in.ClusterNetwork != nil && (!sawNode || (needFlannel && !sawFlannel)) {
 		return nil, errors.New("a cluster network needs the generated KubeNodeConfig and " +
 			"KubeFlannelCNIConfig documents, and this config has no " +
-			missing(!sawNode, "KubeNodeConfig", !sawFlannel, "KubeFlannelCNIConfig") +
+			missing(!sawNode, "KubeNodeConfig", needFlannel && !sawFlannel, "KubeFlannelCNIConfig") +
 			"\n\n  a config patch that removes them, or a CNI other than Flannel, is not supported " +
 			"with spec.clusterNetwork")
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/configloader"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
+	"github.com/siderolabs/talos/pkg/machinery/config/machine"
 )
 
 // A generated machine config is five certificate authorities, the machine
@@ -1494,5 +1495,54 @@ func TestAnImpossibleKubernetesPinIsRefused(t *testing.T) {
 	if !strings.Contains(err.Error(), "1.11.0") || !strings.Contains(err.Error(), "v1.14.0") {
 		t.Errorf("the refusal names neither the pin nor the Talos version it was checked against\n"+
 			"  got: %v", err)
+	}
+}
+
+func TestGenerateWorkerConfigOnClusterNetwork(t *testing.T) {
+	cp := testInput()
+	cp.TalosVersion = "v1.14.1"
+	cp.ClusterNetwork = testClusterNetwork()
+	cp.Hostname = "cp1"
+
+	owner := mustGenerate(t, cp)
+
+	workerIn := testInput()
+	workerIn.Role = RoleWorker
+	workerIn.TalosVersion = "v1.14.1"
+	workerIn.Endpoint = "https://10.254.0.10:6443"
+	workerIn.SecretsBundle = owner.Secrets
+	workerIn.ClusterNetwork = testClusterNetwork()
+	workerIn.Hostname = "w1"
+
+	worker := mustGenerate(t, workerIn)
+
+	cfg, err := configloader.NewFromBytes(worker.ControlPlane)
+	if err != nil {
+		t.Fatalf("parsing worker config: %s", redactErr(err))
+	}
+
+	if got := cfg.Machine().Type(); got != machine.TypeWorker {
+		t.Errorf("machine.type = %v, want %v", got, machine.TypeWorker)
+	}
+
+	if _, err := cfg.Validate(metalMode{}); err != nil {
+		t.Errorf("worker config failed metal validation: %s", redactErr(err))
+	}
+
+	if cfg.Cluster() != nil && cfg.Cluster().Etcd() != nil && len(cfg.Cluster().Etcd().AdvertisedSubnets()) > 0 {
+		t.Errorf("worker config unexpectedly sets etcd advertisedSubnets: %v", cfg.Cluster().Etcd().AdvertisedSubnets())
+	}
+
+	if !strings.Contains(string(worker.ControlPlane), "10.254.0.0/24") {
+		t.Errorf("worker config missing cluster network subnet for KubeNodeConfig")
+	}
+}
+
+func TestUnsupportedRoleIsRefused(t *testing.T) {
+	in := testInput()
+	in.Role = "talos-invalid"
+
+	if _, err := GenerateConfig(in); err == nil {
+		t.Fatal("unsupported role was accepted")
 	}
 }

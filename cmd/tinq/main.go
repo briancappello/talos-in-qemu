@@ -665,6 +665,7 @@ func upOptionsWithJoin(d *hvf, m *unstructured.Unstructured, state driverkit.Sta
 
 	return cluster.UpOptions{
 		ClusterName:   m.GetName(),
+		Role:          driverkit.Str(m, "spec", "role"),
 		StateDir:      dir,
 		TalosEndpoint: talosEndpoint(m),
 		KubeEndpoint:  kubeEndpoint(m),

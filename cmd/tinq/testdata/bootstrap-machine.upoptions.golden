@@ -1,5 +1,6 @@
 {
   "ClusterName": "clvc-cp0"
+  "Role": "talos-cp"
   "StateDir": "<STATE_ROOT>/clvc-local/bootstrap-default-clvc-cp0"
   "TalosEndpoint": "127.0.0.1:50000"
   "KubeEndpoint": "https://127.0.0.1:6443"

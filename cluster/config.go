@@ -61,6 +61,12 @@ type RegistryMirror struct {
 	OverridePath bool
 }
 
+// Machine role constants matching the TalosMachine CRD enum (spec.role).
+const (
+	RoleControlPlane = "talos-cp"
+	RoleWorker       = "talos-worker"
+)
+
 // ConfigInput is everything the generated machine config depends on that this
 // package cannot know for itself.
 //
@@ -71,6 +77,10 @@ type RegistryMirror struct {
 // no disk and Talos installs nowhere, with nothing pointing at the cause.
 type ConfigInput struct {
 	ClusterName string
+	// Role is the machine role: "" or RoleControlPlane generates a control-plane
+	// machine config; RoleWorker generates a worker machine config without etcd
+	// or control-plane static manifests.
+	Role string
 	// Endpoint is the Kubernetes API endpoint, e.g. https://127.0.0.1:6443.
 	Endpoint string
 	// APIAddress is the address a CLIENT DIALS to reach this machine, with no
@@ -578,9 +588,19 @@ func GenerateConfig(in ConfigInput) (*Generated, error) {
 		return nil, fmt.Errorf("preparing config generation: %w", err)
 	}
 
-	cfg, err := input.Config(machine.TypeControlPlane)
+	machineType := machine.TypeControlPlane
+	switch in.Role {
+	case "", RoleControlPlane:
+		machineType = machine.TypeControlPlane
+	case RoleWorker:
+		machineType = machine.TypeWorker
+	default:
+		return nil, fmt.Errorf("unsupported machine role %q (want %q or %q)", in.Role, RoleControlPlane, RoleWorker)
+	}
+
+	cfg, err := input.Config(machineType)
 	if err != nil {
-		return nil, fmt.Errorf("generating control plane config: %w", err)
+		return nil, fmt.Errorf("generating %s config: %w", machineType, err)
 	}
 
 	// The install disk is selected by a STABLE IDENTITY — serial or WWID — and
@@ -690,8 +710,9 @@ func GenerateConfig(in ConfigInput) (*Generated, error) {
 
 		// etcd has no config document in 1.14, so its advertised subnet is
 		// still a v1alpha1 field. Without it a member advertises 10.0.2.15,
-		// which every guest holds and no peer can reach.
-		if in.ClusterNetwork != nil {
+		// which every guest holds and no peer can reach. Workers do not run
+		// etcd, and Talos rejects cluster.etcd on machine.type: worker.
+		if in.ClusterNetwork != nil && in.Role != RoleWorker {
 			if c.ClusterConfig == nil {
 				c.ClusterConfig = &v1alpha1.ClusterConfig{}
 			}

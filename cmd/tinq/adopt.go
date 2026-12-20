@@ -553,6 +553,7 @@ func adoptMachine(ctx context.Context, d *hvf, path string) error {
 
 	return cluster.Up(ctx, cluster.UpOptions{
 		ClusterName:      m.GetName(),
+		Role:             driverkit.Str(m, "spec", "role"),
 		StateDir:         dir,
 		TalosEndpoint:    endpoint,
 		KubeEndpoint:     baremetalKubeEndpoint(m),

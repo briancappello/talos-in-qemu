@@ -91,6 +91,9 @@ const (
 type UpOptions struct {
 	// ClusterName names the cluster and the talosconfig context.
 	ClusterName string
+	// Role is the machine role: "" or RoleControlPlane for a control-plane node,
+	// RoleWorker for a worker node joining an existing cluster.
+	Role string
 	// StateDir is the machine's existing state directory. The four artifacts
 	// are written into it so -destroy sweeps them with everything else and the
 	// secrets do not outlive the cluster.
@@ -371,7 +374,11 @@ func Up(ctx context.Context, opts UpOptions) error {
 			"address, or the host side of a forward to it")
 	}
 
-	if opts.KubeEndpoint == "" {
+	if opts.Role == RoleWorker && opts.Join == nil {
+		return errors.New("a talos-worker node cannot bootstrap a cluster: set spec.joins to join an existing control plane")
+	}
+
+	if opts.Role != RoleWorker && opts.KubeEndpoint == "" {
 		return errors.New("no Kubernetes API endpoint: this is the URL a client dials to reach " +
 			"this node's kube-apiserver — port 6443 at the machine's own address, or the host " +
 			"side of a forward to it; a kubeconfig pointing anywhere else cannot be used from " +
@@ -409,7 +416,7 @@ func Up(ctx context.Context, opts UpOptions) error {
 	// With a block the node's post-install address is known, and then the two
 	// cannot be allowed to disagree — see checkKubeEndpoint for what a
 	// disagreement costs.
-	if opts.Network != nil {
+	if opts.Network != nil && opts.KubeEndpoint != "" {
 		if err := checkKubeEndpoint(opts.KubeEndpoint, installedAddr); err != nil {
 			return err
 		}
@@ -763,6 +770,7 @@ func configure(ctx context.Context, hooks *upHooks, opts UpOptions, p *printer, 
 
 	generated, err := hooks.generateConfig(ConfigInput{
 		ClusterName: opts.ClusterName,
+		Role:        opts.Role,
 		Endpoint:    endpoint,
 		// STILL THIS NODE'S ADDRESS on a join: it is the apid certificate's
 		// subject alt name and the talosconfig's endpoint, so it must name the
