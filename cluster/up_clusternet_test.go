@@ -240,3 +240,45 @@ func TestReconfigureRegeneratesTheInstalledEndpoint(t *testing.T) {
 		t.Error("a networked node with no recorded endpoint was reconfigured anyway")
 	}
 }
+
+func TestWorkerJoinerNeedsNoKubeEndpoint(t *testing.T) {
+	f := newFixture(t)
+	f.opts.Role = RoleWorker
+	f.opts.TalosVersion = "v1.14.1"
+	f.opts.ClusterNetwork = &ClusterNetwork{
+		Address:      netip.MustParsePrefix("10.254.0.12/24"),
+		HardwareAddr: "52:54:00:a2:d4:e1",
+	}
+	f.opts.TalosEndpoint = "127.0.0.1:50001"
+	f.opts.KubeEndpoint = ""
+	f.opts.Join = &JoinOptions{
+		SecretsBundle:   []byte(fakeSecrets),
+		ClusterEndpoint: "https://10.254.0.11:6443",
+		Kubeconfig:      kubeconfigFor(t, "https://127.0.0.1:6443"),
+	}
+
+	f.mustRun(t)
+
+	if f.rec.input.Role != RoleWorker {
+		t.Errorf("config role = %q, want %q", f.rec.input.Role, RoleWorker)
+	}
+
+	if got := f.rec.endpoint["waitNodeReadyAt"]; got != "10.254.0.12" {
+		t.Errorf("worker waitNodeReadyAt = %q, want 10.254.0.12", got)
+	}
+
+	if f.rec.did("bootstrap") {
+		t.Error("a worker bootstrapped etcd")
+	}
+}
+
+func TestWorkerWithoutJoinIsRefused(t *testing.T) {
+	f := newFixture(t)
+	f.opts.Role = RoleWorker
+	f.opts.KubeEndpoint = ""
+	f.opts.Join = nil
+
+	if err := Up(context.Background(), f.opts); err == nil || !strings.Contains(err.Error(), "spec.joins") {
+		t.Errorf("worker without Join = %v, want refusal naming spec.joins", err)
+	}
+}

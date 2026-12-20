@@ -334,3 +334,39 @@ func TestDestroyPlainVMIsUnchanged(t *testing.T) {
 		t.Errorf("plain destroy: dir kept=%v, cluster calls=%v", exists(dir), rec.calls)
 	}
 }
+
+func TestDestroyWorkerJoinerSkipsEtcdAndStoppedWorkerDoesNotBlockQuorum(t *testing.T) {
+	h := &hvf{stateRoot: t.TempDir()}
+	rec := &memberCalls{}
+	h.members = rec.ops()
+
+	owner := netMachine(t, "cp0", 50000, ownerNet)
+	worker := netMachine(t, "w1", 50001, joinerNet)
+	worker.Object["spec"].(map[string]interface{})["role"] = "talos-worker"
+	worker.Object["spec"].(map[string]interface{})["joins"] = "cp0"
+
+	member(t, h, owner, true)
+	workerDir := member(t, h, worker, false)
+
+	stopped, err := h.stoppedMembers(context.Background(), owner)
+	if err != nil {
+		t.Fatalf("stoppedMembers: %v", err)
+	}
+
+	if len(stopped) != 0 {
+		t.Errorf("stopped worker should not block etcd quorum, got stoppedMembers = %v", stopped)
+	}
+
+	if err := destroyMachine(context.Background(), h, machineFile(t, worker), destroyOptions{}); err != nil {
+		t.Fatalf("destroy worker: %v", err)
+	}
+
+	if exists(workerDir) {
+		t.Errorf("worker dir %s still exists after destroy", workerDir)
+	}
+
+	want := []string{"deleteNode 10.254.0.12"}
+	if strings.Join(rec.calls, "|") != strings.Join(want, "|") {
+		t.Errorf("worker destroy calls = %q, want %q (must skip etcd leave/remove)", rec.calls, want)
+	}
+}

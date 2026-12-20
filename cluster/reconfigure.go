@@ -37,6 +37,7 @@ import (
 // would land on a node's disk.
 type ReconfigureOptions struct {
 	ClusterName string
+	Role        string
 	StateDir    string
 	// TalosEndpoint is the authenticated API, host:port. For an adopted node
 	// this is the address it answers on AFTER the install, never the
@@ -385,6 +386,7 @@ func reconfigureInput(opts ReconfigureOptions, version string, secretsBundle []b
 
 	return ConfigInput{
 		ClusterName:          opts.ClusterName,
+		Role:                 opts.Role,
 		Endpoint:             endpoint,
 		APIAddress:           opts.APIAddress,
 		TalosVersion:         version,

@@ -211,6 +211,10 @@ func (h *hvf) stoppedMembers(ctx context.Context, m *unstructured.Unstructured) 
 	var out []string
 
 	for _, j := range joiners {
+		if driverkit.Str(j.Unstructured, "spec", "role") == cluster.RoleWorker {
+			continue
+		}
+
 		_, configured, err := cluster.ReadTalosconfig(j.Dir)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", j.GetName(), err)
@@ -264,41 +268,43 @@ func (h *hvf) leaveCluster(ctx context.Context, m *unstructured.Unstructured, fo
 	addr := cn.Address.String()
 	ops := h.ops()
 
-	state, _, err := h.Observe(ctx, m)
-	if err != nil {
-		return err
-	}
+	if driverkit.Str(m, "spec", "role") != cluster.RoleWorker {
+		state, _, err := h.Observe(ctx, m)
+		if err != nil {
+			return err
+		}
 
-	var leaveErr error
+		var leaveErr error
 
-	if state == driverkit.Running {
-		leaveErr = ops.leave(ctx, talosconfig, talosEndpoint(m))
-	} else {
-		via, ok := h.runningMember(ctx, m)
-		if !ok {
-			leaveErr = fmt.Errorf("%s is %s and no other member of the cluster is running "+
-				"to remove it through", m.GetName(), state)
+		if state == driverkit.Running {
+			leaveErr = ops.leave(ctx, talosconfig, talosEndpoint(m))
 		} else {
-			leaveErr = ops.remove(ctx, talosconfig, via, addr)
-		}
-	}
-
-	if leaveErr != nil {
-		if !force {
-			return fmt.Errorf("%s was not removed from etcd, so it is not destroyed: %w\n\n"+
-				"  a destroyed member left in the member list is a vote the cluster can never\n"+
-				"  collect again. Start the cluster and retry, or pass --force to destroy it\n"+
-				"  anyway and remove the member by hand:\n\n"+
-				"    talosctl etcd remove-member <id>", m.GetName(), leaveErr)
+			via, ok := h.runningMember(ctx, m)
+			if !ok {
+				leaveErr = fmt.Errorf("%s is %s and no other member of the cluster is running "+
+					"to remove it through", m.GetName(), state)
+			} else {
+				leaveErr = ops.remove(ctx, talosconfig, via, addr)
+			}
 		}
 
-		log.Printf("warning: %s was not removed from etcd (%v); destroying it anyway because of --force",
-			m.GetName(), leaveErr)
+		if leaveErr != nil {
+			if !force {
+				return fmt.Errorf("%s was not removed from etcd, so it is not destroyed: %w\n\n"+
+					"  a destroyed member left in the member list is a vote the cluster can never\n"+
+					"  collect again. Start the cluster and retry, or pass --force to destroy it\n"+
+					"  anyway and remove the member by hand:\n\n"+
+					"    talosctl etcd remove-member <id>", m.GetName(), leaveErr)
+			}
 
-		return nil
+			log.Printf("warning: %s was not removed from etcd (%v); destroying it anyway because of --force",
+				m.GetName(), leaveErr)
+
+			return nil
+		}
+
+		log.Printf("%s left etcd", m.GetName())
 	}
-
-	log.Printf("%s left etcd", m.GetName())
 
 	// NOT fatal: etcd was the quorum-critical half, and it is done. A stale
 	// Node object is cosmetic by comparison, and `kubectl delete node` fixes it.
@@ -326,6 +332,10 @@ func (h *hvf) runningMember(ctx context.Context, m *unstructured.Unstructured) (
 	}
 
 	for _, o := range machines {
+		if driverkit.Str(o.Unstructured, "spec", "role") == cluster.RoleWorker {
+			continue
+		}
+
 		ocn, _ := specClusterNetwork(o.Unstructured)
 		if ocn == nil || ocn.Name != cn.Name {
 			continue
